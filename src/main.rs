@@ -1,19 +1,33 @@
 use std::env;
 use std::error::Error;
 use std::fs::{self, OpenOptions, Permissions};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, BufRead, ErrorKind, IsTerminal, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
-use std::process::{self, Command};
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+const DEFAULT_DAYS: u32 = 30;
+const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
+/// Marks our crontab line; to the shell that runs it, this is a comment.
+const CRON_TAG: &str = "# secgen-prune";
+
 const USAGE: &str = "\
-secgen <name>
+secgen <name> [--days <n>]
+secgen --setup
+secgen --prune
 
 Opens Neovim and saves what you type to ~/secrets/<name>.txt.
 An existing file is opened for editing.
-Quit without saving: :q! (or :cq to cancel even after :w).";
+Quit without saving: :q! (or :cq to cancel even after :w).
+
+The first run asks whether to delete secrets automatically; --setup asks again.
+If enabled, a new file lives for 30 days and secgen adds a cleanup every 12 hours to
+your crontab. --days <n> sets the lifetime either way. For an existing file it
+restarts the countdown; without it the expiry date is kept.
+Expired files are also deleted on every run (--prune only deletes).";
 
 fn main() {
     if let Err(e) = run(env::args().skip(1).collect()) {
@@ -23,33 +37,314 @@ fn main() {
 }
 
 fn run(args: Vec<String>) -> Result<()> {
-    let name = match args.as_slice() {
-        [a] if a == "-h" || a == "--help" => {
+    let (name, days) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["-h" | "--help"] => {
             println!("{USAGE}");
             return Ok(());
         }
-        [name] => name.strip_suffix(".txt").unwrap_or(name),
+        ["--setup"] => return setup(),
+        ["--prune"] => return prune(&secrets_dir()?, now()?),
+        [name] => (name, None),
+        [name, "--days", days] | ["--days", days, name] => (name, Some(parse_days(days)?)),
         _ => return Err(USAGE.into()),
     };
+    let name = name.strip_suffix(".txt").unwrap_or(name);
     check_name(name)?;
 
-    let home = env::var_os("HOME").ok_or("HOME is not set")?;
-    let dir = Path::new(&home).join("secrets");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
-    fs::set_permissions(&dir, Permissions::from_mode(0o700))?;
+    let dir = create_secrets_dir()?;
+    let autodelete = match read_autodelete(&dir)? {
+        Some(choice) => choice,
+        None => ask_autodelete(&dir)?,
+    };
+
+    // A failed cleanup must not prevent saving a new secret.
+    if let Err(e) = prune(&dir, now()?) {
+        eprintln!("secgen: cleanup failed: {e}");
+    }
 
     let target = dir.join(format!("{name}.txt"));
+    let marker = marker_path(&dir, name);
+    let existed = target.try_exists()?;
+    // Read before editing: another run may prune the file in the meantime.
+    let old_expiry = if existed { read_expiry(&marker)? } else { None };
     // Edit a draft: a cancelled edit neither leaves nor damages a file.
     let draft = dir.join(format!(".{name}.{}.txt", process::id()));
     let result = edit(&draft, &target);
     // After a successful save the draft no longer exists.
     let _ = fs::remove_file(&draft);
     result?;
+
+    let default_days = (autodelete && !existed).then_some(DEFAULT_DAYS);
+    let days = days.or(default_days);
+    let expiry = match days {
+        Some(days) => Some(now()? + u64::from(days) * SECONDS_PER_DAY),
+        None => old_expiry,
+    };
+    match expiry {
+        Some(expiry) => {
+            write_expiry(&marker, expiry)
+                .map_err(|e| format!("saved, but the expiry date was not set: {e}"))?;
+            let left = expiry.saturating_sub(now()?).div_ceil(SECONDS_PER_DAY);
+            eprintln!("expires in {left} days");
+            // The secret is already saved, so a cron problem is only a warning.
+            if autodelete {
+                if let Err(e) = schedule_prune() {
+                    warn_no_schedule(&*e);
+                }
+            } else {
+                eprintln!(
+                    "auto-delete is off: it is deleted on the first run of secgen after that"
+                );
+            }
+        }
+        None => eprintln!("no expiry date"),
+    }
     println!("{}", target.display());
     Ok(())
+}
+
+fn create_secrets_dir() -> Result<PathBuf> {
+    let dir = secrets_dir()?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    fs::set_permissions(&dir, Permissions::from_mode(0o700))?;
+    Ok(dir)
+}
+
+/// The saved answer to the auto-delete question, if it was ever given.
+fn read_autodelete(dir: &Path) -> Result<Option<bool>> {
+    let path = dir.join(".autodelete");
+    match fs::read_to_string(&path) {
+        Ok(text) => match text.trim() {
+            "on" => Ok(Some(true)),
+            "off" => Ok(Some(false)),
+            _ => Err(format!("invalid {}, run secgen --setup", path.display()).into()),
+        },
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn ask_autodelete(dir: &Path) -> Result<bool> {
+    let stdin = io::stdin();
+    if !stdin.is_terminal() {
+        return Err("run secgen in a terminal to choose the auto-delete setting".into());
+    }
+    let choice = loop {
+        eprint!("Delete secrets automatically after {DEFAULT_DAYS} days? [y/n]: ");
+        let mut answer = String::new();
+        if stdin.lock().read_line(&mut answer)? == 0 {
+            return Err("no answer, nothing was changed".into());
+        }
+        // No default: deleting files needs an explicit yes.
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => break true,
+            "n" | "no" => break false,
+            _ => {}
+        }
+    };
+    let value: &[u8] = if choice { b"on" } else { b"off" };
+    let path = dir.join(".autodelete");
+    match fs::remove_file(&path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+        _ => write_private(&path, value)?,
+    }
+    eprintln!("saved, change it later with secgen --setup");
+    Ok(choice)
+}
+
+fn setup() -> Result<()> {
+    let enabled = ask_autodelete(&create_secrets_dir()?)?;
+    // An explicit choice replaces our entry, even one that was commented out.
+    let removed = update_crontab(without_entry);
+    if enabled {
+        if let Err(e) = removed.and_then(|_| schedule_prune()) {
+            warn_no_schedule(&*e);
+        }
+    } else {
+        eprintln!("files that already have an expiry date keep it");
+        match removed {
+            Ok(true) => eprintln!("removed the cleanup from your crontab"),
+            Ok(false) => {}
+            // Without cron there is no entry to remove.
+            Err(e) => eprintln!("secgen: warning: crontab was not changed: {e}"),
+        }
+    }
+    Ok(())
+}
+
+fn warn_no_schedule(error: &dyn Error) {
+    eprintln!("secgen: warning: scheduled cleanup is not set up: {error}");
+    eprintln!("secgen: expired files are deleted only when you run secgen");
+}
+
+fn parse_days(value: &str) -> Result<u32> {
+    match value.parse() {
+        Ok(days) if days > 0 => Ok(days),
+        _ => Err("--days needs a whole number of days, 1 or more".into()),
+    }
+}
+
+fn secrets_dir() -> Result<PathBuf> {
+    let home = env::var_os("HOME").ok_or("HOME is not set")?;
+    Ok(Path::new(&home).join("secrets"))
+}
+
+fn now() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+/// The expiry date of `<name>.txt` is kept next to it, as Unix seconds.
+fn marker_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!(".{name}.expires"))
+}
+
+fn read_expiry(marker: &Path) -> Result<Option<u64>> {
+    match fs::read_to_string(marker) {
+        Ok(text) => {
+            Ok(Some(text.trim().parse().map_err(|_| {
+                format!("invalid expiry file: {}", marker.display())
+            })?))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn write_expiry(marker: &Path, expiry: u64) -> io::Result<()> {
+    // Replaced atomically: a half-written number would read as a past date.
+    let draft = marker.with_extension(format!("{}.tmp", process::id()));
+    let result = write_private(&draft, expiry.to_string().as_bytes())
+        .and_then(|()| fs::rename(&draft, marker));
+    let _ = fs::remove_file(&draft);
+    result
+}
+
+/// Deletes expired secrets. Files without an expiry date are never touched.
+fn prune(dir: &Path, now: u64) -> Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let file = entry?.file_name();
+        let Some(name) = file
+            .to_str()
+            .and_then(|f| f.strip_prefix('.')?.strip_suffix(".expires"))
+        else {
+            continue;
+        };
+        let marker = marker_path(dir, name);
+        let target = dir.join(format!("{name}.txt"));
+        if target.try_exists()? {
+            match read_expiry(&marker) {
+                Ok(Some(expiry)) if expiry <= now => {
+                    fs::remove_file(&target)?;
+                    eprintln!("deleted expired {}", target.display());
+                }
+                Ok(_) => continue,
+                Err(e) => {
+                    eprintln!("secgen: {e}");
+                    continue;
+                }
+            }
+        }
+        // The secret is gone, so its expiry date must not outlive it.
+        fs::remove_file(&marker)?;
+    }
+    Ok(())
+}
+
+/// Adds a `secgen --prune` that runs every 12 hours to the user's crontab.
+fn schedule_prune() -> Result<()> {
+    let exe = env::current_exe()?;
+    let exe = exe
+        .to_str()
+        .filter(|path| !path.contains(['\'', '%', '\n']))
+        .ok_or("the path to secgen cannot be written to a crontab")?;
+    let line = format!("0 */12 * * * '{exe}' --prune >/dev/null 2>&1 {CRON_TAG}");
+    if update_crontab(|current| with_entry(current, &line))? {
+        eprintln!("added a cleanup every 12 hours to your crontab");
+    }
+    Ok(())
+}
+
+/// Applies `change` to the user's crontab. Returns whether it was rewritten.
+fn update_crontab(change: impl Fn(&str) -> Option<String>) -> Result<bool> {
+    let output = Command::new("crontab")
+        .arg("-l")
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|e| match e.kind() {
+            ErrorKind::NotFound => "cron is not installed (crontab command not found)".to_string(),
+            _ => format!("failed to run crontab: {e}"),
+        })?;
+    let current = if output.status.success() {
+        // A lossy conversion would corrupt the user's other entries.
+        String::from_utf8(output.stdout).map_err(|_| "the crontab is not valid UTF-8")?
+    } else {
+        let error = String::from_utf8_lossy(&output.stderr);
+        // Writing after any other failure could wipe an existing crontab.
+        if !error.contains("no crontab for") {
+            return Err(format!("crontab -l failed: {}", error.trim()).into());
+        }
+        String::new()
+    };
+
+    let Some(updated) = change(&current) else {
+        return Ok(false);
+    };
+    let mut child = Command::new("crontab")
+        .arg("-")
+        .stdin(Stdio::piped())
+        .spawn()?;
+    // The pipe closes at the end of this statement, so crontab gets EOF.
+    let sent = child
+        .stdin
+        .take()
+        .ok_or("no stdin for crontab")?
+        .write_all(updated.as_bytes());
+    if !child.wait()?.success() {
+        return Err("crontab rejected the changes".into());
+    }
+    sent?;
+    Ok(true)
+}
+
+fn is_our_entry(line: &str) -> bool {
+    line.trim_end().ends_with(CRON_TAG)
+}
+
+/// Returns the crontab without our entries, or `None` if it has none.
+fn without_entry(current: &str) -> Option<String> {
+    current.lines().any(is_our_entry).then(|| {
+        current
+            .split_inclusive('\n')
+            .filter(|line| !is_our_entry(line))
+            .collect()
+    })
+}
+
+/// Returns the new crontab, or `None` if nothing has to change.
+fn with_entry(current: &str, line: &str) -> Option<String> {
+    // A commented out entry means the user turned the cleanup off.
+    if current
+        .lines()
+        .any(|l| l == line || (is_our_entry(l) && l.trim_start().starts_with('#')))
+    {
+        return None;
+    }
+    // Any other entry of ours points to an old location of the binary.
+    let mut updated = without_entry(current).unwrap_or_else(|| current.to_string());
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(line);
+    updated.push('\n');
+    Some(updated)
 }
 
 fn check_name(name: &str) -> Result<()> {
