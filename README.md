@@ -16,11 +16,8 @@ $ secgen db-prod
 Copy this prompt and give it to an agent on the machine where you need `secgen`:
 
 ```text
-Install secgen from https://github.com/alexzomai/secgen on this machine.
-1. Check that cargo and nvim are available. If something is missing, tell me how to install it and ask for permission before installing system packages.
-2. Run: cargo install --git https://github.com/alexzomai/secgen --root ~/.local
-3. Check that ~/.local/bin is in PATH (if not, suggest what to add) and that secgen --help works. Do not run secgen --setup: tell me that the first run will ask about auto-delete.
-4. Read AGENTS.md from the repository and follow its rules for handling secrets. Do not read any files in ~/secrets now.
+Install secgen on this machine by following
+https://github.com/alexzomai/secgen/blob/main/AGENTS.md
 ```
 
 ### Manually

@@ -2,6 +2,15 @@
 
 secgen is a Rust tool: `secgen <name> [--days <n>]` opens Neovim and saves what was typed to `~/secrets/<name>.txt`. The first run asks the user about auto-delete; if enabled, new files expire after 30 days and secgen adds a cleanup every 12 hours to the user's crontab. Do not answer that question for them.
 
+## If you were asked to install secgen
+
+1. Check that `cargo` and `nvim` are available. If something is missing, tell the user how to install it and ask for permission before installing system packages.
+2. Run `cargo install --git https://github.com/alexzomai/secgen --root ~/.local`.
+3. Check that `~/.local/bin` is in `PATH` (if not, suggest what to add) and that `secgen --help` works.
+4. Check that the `crontab` command is available and the cron daemon is running. It is needed only for scheduled auto-delete; ask before installing or enabling it.
+5. Do not run `secgen <name>` or `secgen --setup`. Tell the user that the first run will ask about auto-delete.
+6. Follow the rules below for handling secrets. Do not read any files in `~/secrets` during installation.
+
 ## If you were given a path to a secret
 
 - Read only the file whose path you were given. Do not browse anything else in `~/secrets`.
