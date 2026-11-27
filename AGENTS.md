@@ -1,22 +1,22 @@
 # AGENTS.md
 
-secgen — утилита на Rust: `secgen <название>` открывает Neovim и сохраняет введённое в `~/secrets/<название>.txt`.
+secgen is a Rust tool: `secgen <name>` opens Neovim and saves what was typed to `~/secrets/<name>.txt`.
 
-## Если вам дали путь к секрету
+## If you were given a path to a secret
 
-- Читайте только тот файл, путь к которому вам дали. Не просматривайте остальное в `~/secrets`.
-- Формат свободный, это заметка от человека.
-- Не выводите содержимое в чат, логи и отчёты. Не копируйте секреты в репозиторий, коммиты и временные файлы.
-- Где возможно, передавайте значение в программу через stdin или подстановку из файла, не показывая его. Не вставляйте секрет в текст команды.
-- Не изменяйте и не удаляйте файл без просьбы.
-- `secgen` интерактивный: его запускает человек. Если нужен секрет, попросите выполнить `secgen <название>`.
+- Read only the file whose path you were given. Do not browse anything else in `~/secrets`.
+- The format is free-form: it is a note from a human.
+- Do not print the contents to the chat, logs or reports. Do not copy secrets into repositories, commits or temporary files.
+- Where possible, pass the value to a program through stdin or by substitution from the file, without displaying it. Do not paste the secret into the text of a command.
+- Do not modify or delete the file unless asked.
+- `secgen` is interactive and meant to be run by a human. If you need a secret, ask them to run `secgen <name>`.
 
-## Если вы меняете код
+## If you are changing the code
 
-- Весь код в `src/main.rs`, внешних зависимостей нет. Не добавляйте их без необходимости.
-- Перед коммитом: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`.
-- Проверяйте вручную с временным `HOME`, чтобы не трогать настоящий `~/secrets`.
-- Сообщения для пользователя пишутся на русском.
-- Нельзя ослаблять защиту: права `0700` и `0600`, `nvim --clean`, отключённые swap, backup, undo и shada, редактирование через черновик.
-- Содержимое секретов не должно попадать в stdout, stderr и аргументы процессов.
-- Если меняется поведение, обновите `README.md` и этот файл.
+- All code is in `src/main.rs` and there are no external dependencies. Do not add any without a real need.
+- Before committing: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`.
+- Test manually with a temporary `HOME` so the real `~/secrets` is not touched.
+- User-facing messages and documentation are written in English.
+- Do not weaken the protections: modes `0700` and `0600`, `nvim --clean`, disabled swap, backup, undo and shada, editing through a draft.
+- Secret contents must never reach stdout, stderr or process arguments.
+- If behavior changes, update `README.md` and this file.

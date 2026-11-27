@@ -1,52 +1,52 @@
 # secgen
 
-Маленькая утилита, чтобы передавать агентам пароли и другие секреты файлом, а не текстом в чате.
+A tiny tool for handing passwords and other secrets to agents as a file instead of pasting them into the chat.
 
-`secgen <название>` открывает Neovim. Пишете что угодно в свободной форме, сохраняете, и получаете путь к файлу, который можно отдать агенту.
+`secgen <name>` opens Neovim. Write anything in free form, save, and you get a file path to give to the agent.
 
 ```console
 $ secgen db-prod
 /home/user/secrets/db-prod.txt
 ```
 
-## Установка
+## Installation
 
-### Через агента
+### With an agent
 
-Скопируйте промпт и отдайте агенту на той машине, где нужен `secgen`:
+Copy this prompt and give it to an agent on the machine where you need `secgen`:
 
 ```text
-Установи secgen из https://github.com/alexzomai/secgen на эту машину.
-1. Проверь, что есть cargo и nvim. Если чего-то нет, скажи, как это поставить, и спроси разрешение перед установкой системных пакетов.
-2. Выполни: cargo install --git https://github.com/alexzomai/secgen --root ~/.local
-3. Проверь, что ~/.local/bin есть в PATH (если нет, предложи, что добавить), и что secgen --help работает.
-4. Прочитай AGENTS.md из репозитория и соблюдай его правила работы с секретами. Файлы в ~/secrets сейчас не читай.
+Install secgen from https://github.com/alexzomai/secgen on this machine.
+1. Check that cargo and nvim are available. If something is missing, tell me how to install it and ask for permission before installing system packages.
+2. Run: cargo install --git https://github.com/alexzomai/secgen --root ~/.local
+3. Check that ~/.local/bin is in PATH (if not, suggest what to add) and that secgen --help works.
+4. Read AGENTS.md from the repository and follow its rules for handling secrets. Do not read any files in ~/secrets now.
 ```
 
-### Вручную
+### Manually
 
-Нужны Linux или другой Unix, Rust и Neovim.
+You need Linux or another Unix, Rust and Neovim.
 
 ```bash
 cargo install --git https://github.com/alexzomai/secgen --root ~/.local
 ```
 
-Каталог `~/.local/bin` должен быть в `PATH`.
+`~/.local/bin` must be in your `PATH`.
 
-## Использование
+## Usage
 
-- `secgen db-prod` создаёт `~/secrets/db-prod.txt` или открывает его, если он уже есть.
-- `:wq` сохраняет.
-- `:q!` выходит без сохранения, `:cq` отменяет изменения даже после `:w`.
-- Пустой файл не сохраняется.
+- `secgen db-prod` creates `~/secrets/db-prod.txt`, or opens it if it already exists.
+- `:wq` saves.
+- `:q!` quits without saving, `:cq` cancels changes even after `:w`.
+- An empty file is not saved.
 
-Чтобы положить секрет на сервер, зайдите туда по SSH и запустите `secgen` там.
+To put a secret on a server, SSH into it and run `secgen` there.
 
-## Что с безопасностью
+## Security
 
-- Права на `~/secrets` — `0700`, на файлы — `0600`.
-- Neovim запускается с `--clean`, без вашего конфига и плагинов. Swap, backup, undo и shada отключены.
-- Файлы лежат открытым текстом, шифрования нет. Их может прочитать любой процесс под вашим пользователем и root.
-- Если агент выведет содержимое файла, секрет попадёт в его контекст и логи.
-- Если соединение оборвётся во время редактирования, в `~/secrets` может остаться черновик `.<название>.<номер>.txt`.
-- Ненужные файлы удаляйте сами.
+- `~/secrets` gets mode `0700`, files get `0600`.
+- Neovim runs with `--clean`, without your config and plugins. Swap, backup, undo and shada are disabled.
+- Files are stored in plain text, with no encryption. Any process running as your user, as well as root, can read them.
+- If an agent prints a file's contents, the secret ends up in its context and logs.
+- If the connection drops while you are editing, a draft named `.<name>.<number>.txt` may remain in `~/secrets`.
+- Delete files you no longer need yourself.
