@@ -1,6 +1,6 @@
 # AGENTS.md
 
-secgen is a Rust tool: `secgen <name> [--days <n>]` opens Neovim and saves what was typed to `~/secrets/<name>.txt`. The first run asks the user about auto-delete; if enabled, new files expire after 30 days and secgen adds a cleanup every 12 hours to the user's crontab. Do not answer that question for them.
+secgen is a Rust tool: `secgen <name> [--days <n>]` opens Neovim and saves what was typed to `~/secrets/<name>.txt`. The first run asks the user about auto-delete; if enabled, new files expire after 30 days and secgen adds a cleanup every 12 hours to the user's crontab. Do not answer that question for them. `secgen <path/to/file>` moves an existing file into `~/secrets`.
 
 ## If you were asked to install secgen
 
@@ -19,7 +19,8 @@ secgen is a Rust tool: `secgen <name> [--days <n>]` opens Neovim and saves what 
 - Where possible, pass the value to a program through stdin or by substitution from the file, without displaying it. Do not paste the secret into the text of a command.
 - Do not modify or delete the file unless asked.
 - If the file is missing, it may have expired. Ask the human to create it again.
-- `secgen` is interactive and meant to be run by a human. If you need a secret, ask them to run `secgen <name>`.
+- `secgen <name>` is interactive and meant to be run by a human. If you need a secret, ask them to run it.
+- Do not run `secgen <path>` unless asked: it removes the original file.
 
 ## If you are changing the code
 

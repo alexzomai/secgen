@@ -1,6 +1,6 @@
 use std::env;
 use std::error::Error;
-use std::fs::{self, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, BufRead, ErrorKind, IsTerminal, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -13,15 +13,21 @@ const DEFAULT_DAYS: u32 = 30;
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 /// Marks our crontab line; to the shell that runs it, this is a comment.
 const CRON_TAG: &str = "# secgen-prune";
+/// Expiry files of moved non-.txt files: `.<file><suffix>`.
+const FILE_MARKER: &str = ".file-expires";
 
 const USAGE: &str = "\
 secgen <name> [--days <n>]
+secgen <path/to/file> [--days <n>]
 secgen --setup
 secgen --prune
 
 Opens Neovim and saves what you type to ~/secrets/<name>.txt.
 An existing file is opened for editing.
 Quit without saving: :q! (or :cq to cancel even after :w).
+
+An argument containing / is a path: that file is moved to ~/secrets under its own
+name, without opening the editor. For the current directory write ./<file>.
 
 The first run asks whether to delete secrets automatically; --setup asks again.
 If enabled, a new file lives for 30 days and secgen adds a cleanup every 12 hours to
@@ -48,20 +54,14 @@ fn run(args: Vec<String>) -> Result<()> {
         [name, "--days", days] | ["--days", days, name] => (name, Some(parse_days(days)?)),
         _ => return Err(USAGE.into()),
     };
+    // Names cannot contain a slash, so such an argument can only be a path.
+    if name.contains('/') {
+        return import(Path::new(name), days);
+    }
     let name = name.strip_suffix(".txt").unwrap_or(name);
     check_name(name)?;
 
-    let dir = create_secrets_dir()?;
-    let autodelete = match read_autodelete(&dir)? {
-        Some(choice) => choice,
-        None => ask_autodelete(&dir)?,
-    };
-
-    // A failed cleanup must not prevent saving a new secret.
-    if let Err(e) = prune(&dir, now()?) {
-        eprintln!("secgen: cleanup failed: {e}");
-    }
-
+    let (dir, autodelete) = prepare()?;
     let target = dir.join(format!("{name}.txt"));
     let marker = marker_path(&dir, name);
     let existed = target.try_exists()?;
@@ -76,14 +76,123 @@ fn run(args: Vec<String>) -> Result<()> {
 
     let default_days = (autodelete && !existed).then_some(DEFAULT_DAYS);
     let days = days.or(default_days);
+    finish(&marker, &target, days, old_expiry, autodelete)
+}
+
+/// Moves an existing file into the secrets directory.
+fn import(source: &Path, days: Option<u32>) -> Result<()> {
+    let shown = source.display();
+    // A moved symlink would leave the secret itself where it was.
+    let metadata = fs::symlink_metadata(source).map_err(|e| format!("{shown}: {e}"))?;
+    if !metadata.is_file() {
+        return Err(format!("{shown}: not a regular file").into());
+    }
+    let name = source
+        .file_name()
+        .and_then(|file| file.to_str())
+        .ok_or("the file name is not valid UTF-8")?;
+    // Hidden files such as .env become visible secrets.
+    let name = name.trim_start_matches('.');
+    check_name(name)?;
+
+    let (dir, autodelete) = prepare()?;
+    let resolved = fs::canonicalize(source)?;
+    if resolved.starts_with(fs::canonicalize(&dir)?) {
+        return Err(format!("{shown}: already in {}", dir.display()).into());
+    }
+    let data = fs::read(source).map_err(|e| format!("{shown}: {e}"))?;
+    if data.trim_ascii().is_empty() {
+        return Err(format!("{shown}: empty, not moved").into());
+    }
+    let target = move_file(source, &dir, name, &data)?;
+    let file = target
+        .file_name()
+        .and_then(|file| file.to_str())
+        .ok_or("the file name is not valid UTF-8")?;
+    let marker = match file.strip_suffix(".txt") {
+        Some(name) => marker_path(&dir, name),
+        None => dir.join(format!(".{file}{FILE_MARKER}")),
+    };
+
+    let days = days.or(autodelete.then_some(DEFAULT_DAYS));
+    finish(&marker, &target, days, None, autodelete)
+}
+
+/// Copies and then removes, which also works across file systems.
+/// Never overwrites a secret, and keeps the source unless the copy is complete.
+fn move_file(source: &Path, dir: &Path, name: &str, data: &[u8]) -> Result<PathBuf> {
+    let (mut file, target) = create_free(dir, name)?;
+    let moved = file
+        .write_all(data)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::remove_file(source));
+    if let Err(e) = moved {
+        let _ = fs::remove_file(&target);
+        return Err(format!("failed to move {}: {e}", source.display()).into());
+    }
+    Ok(target)
+}
+
+/// Creates `name` in `dir`, or `name-2`, `name-3` and so on if it is taken.
+/// Dropped files often share a name, for example after sanitizing.
+fn create_free(dir: &Path, name: &str) -> Result<(File, PathBuf)> {
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) => name.split_at(dot),
+        None => (name, ""),
+    };
+    for number in 1..1000 {
+        let target = match number {
+            1 => dir.join(name),
+            _ => dir.join(format!("{stem}-{number}{extension}")),
+        };
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&target)
+        {
+            Ok(file) => return Ok((file, target)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", target.display()).into()),
+        }
+    }
+    Err(format!("too many files named like {name}, nothing was moved").into())
+}
+
+/// Creates the directory, asks the first-run question and deletes expired files.
+fn prepare() -> Result<(PathBuf, bool)> {
+    let dir = create_secrets_dir()?;
+    let autodelete = match read_autodelete(&dir)? {
+        Some(choice) => choice,
+        None => ask_autodelete(&dir)?,
+    };
+    // A failed cleanup must not prevent saving a new secret.
+    if let Err(e) = prune(&dir, now()?) {
+        eprintln!("secgen: cleanup failed: {e}");
+    }
+    Ok((dir, autodelete))
+}
+
+/// Sets the expiry date of a saved secret and prints its path.
+fn finish(
+    marker: &Path,
+    target: &Path,
+    days: Option<u32>,
+    old_expiry: Option<u64>,
+    autodelete: bool,
+) -> Result<()> {
     let expiry = match days {
         Some(days) => Some(now()? + u64::from(days) * SECONDS_PER_DAY),
         None => old_expiry,
     };
     match expiry {
         Some(expiry) => {
-            write_expiry(&marker, expiry)
-                .map_err(|e| format!("saved, but the expiry date was not set: {e}"))?;
+            write_expiry(marker, expiry).map_err(|e| {
+                format!(
+                    "saved to {}, but the expiry date was not set: {e}",
+                    target.display()
+                )
+            })?;
             let left = expiry.saturating_sub(now()?).div_ceil(SECONDS_PER_DAY);
             eprintln!("expires in {left} days");
             // The secret is already saved, so a cron problem is only a warning.
@@ -231,14 +340,17 @@ fn prune(dir: &Path, now: u64) -> Result<()> {
     };
     for entry in entries {
         let file = entry?.file_name();
-        let Some(name) = file
-            .to_str()
-            .and_then(|f| f.strip_prefix('.')?.strip_suffix(".expires"))
-        else {
+        let Some(hidden) = file.to_str().and_then(|f| f.strip_prefix('.')) else {
             continue;
         };
-        let marker = marker_path(dir, name);
-        let target = dir.join(format!("{name}.txt"));
+        let target = if let Some(name) = hidden.strip_suffix(FILE_MARKER) {
+            dir.join(name)
+        } else if let Some(name) = hidden.strip_suffix(".expires") {
+            dir.join(format!("{name}.txt"))
+        } else {
+            continue;
+        };
+        let marker = dir.join(&file);
         if target.try_exists()? {
             match read_expiry(&marker) {
                 Ok(Some(expiry)) if expiry <= now => {

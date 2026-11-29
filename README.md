@@ -37,6 +37,24 @@ cargo install --git https://github.com/alexzomai/secgen --root ~/.local
 - `:q!` quits without saving, `:cq` cancels changes even after `:w`.
 - An empty file is not saved.
 
+## Moving an existing file
+
+Pass a path instead of a name:
+
+```console
+$ secgen ./report.pdf
+expires in 30 days
+/home/user/secrets/report.pdf
+```
+
+In terminals that paste a file's path on drag and drop, type `secgen `, drop the file and press Enter.
+
+- Any argument containing `/` is treated as a path, so write `./key.pem` for a file in the current directory.
+- The file is **moved**: the original is removed. It keeps its name and extension, except that leading dots are dropped (`.env` becomes `env`).
+- An existing secret is never overwritten: the new file gets a number, such as `report-2.pdf`.
+- Symlinks, directories and empty files are refused.
+- Expiry works as for a new secret, including `--days`. With auto-delete on, the moved file is deleted when it expires.
+
 ## Auto-delete
 
 The first run asks whether to delete secrets automatically:
@@ -64,7 +82,7 @@ secgen db-prod --days 7
 - With auto-delete on, `secgen` also adds a `secgen --prune` that runs every 12 hours to your crontab. Your other entries are kept. Turning it off removes the entry, but files that already have an expiry date keep it.
 - Scheduled cleanup needs cron to be installed and running, for example `cronie` on Arch (`sudo systemctl enable --now cronie`). `secgen` warns you if the `crontab` command is missing, but does not check that the daemon is running.
 - To stop only the scheduled cleanup, comment out the line ending in `# secgen-prune` (`crontab -e`). If you delete the line instead, the next save adds it again.
-- The date is stored in `~/secrets/.<name>.expires`. Files without it, including those created by earlier versions, never expire. The answer to the first-run question is stored in `~/secrets/.autodelete`.
+- The date is stored in `~/secrets/.<name>.expires`, or in `.<file>.file-expires` for a moved file that is not `.txt`. Files without it, including those created by earlier versions, never expire. The answer to the first-run question is stored in `~/secrets/.autodelete`.
 
 To put a secret on a server, SSH into it and run `secgen` there.
 
