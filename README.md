@@ -30,6 +30,16 @@ cargo install --git https://github.com/alexzomai/secgen --root ~/.local
 
 `~/.local/bin` must be in your `PATH`.
 
+## Updating
+
+Run the install command again with `--force`:
+
+```bash
+cargo install --git https://github.com/alexzomai/secgen --root ~/.local --force
+```
+
+Your files in `~/secrets`, their expiry dates and your auto-delete choice are kept. Files saved without an expiry date still never expire.
+
 ## Usage
 
 - `secgen db-prod` creates `~/secrets/db-prod.txt`, or opens it if it already exists.

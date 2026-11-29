@@ -11,6 +11,10 @@ secgen is a Rust tool: `secgen <name> [--days <n>]` opens Neovim and saves what 
 5. Do not run `secgen <name>` or `secgen --setup`. Tell the user that the first run will ask about auto-delete.
 6. Follow the rules below for handling secrets. Do not read any files in `~/secrets` during installation.
 
+## If you were asked to update secgen
+
+Run `cargo install --git https://github.com/alexzomai/secgen --root ~/.local --force`, then check that `secgen --help` works. The installation rules about `--setup` and `~/secrets` apply here too.
+
 ## If you were given a path to a secret
 
 - Read only the file whose path you were given. Do not browse anything else in `~/secrets`.
