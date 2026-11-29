@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const DEFAULT_DAYS: u32 = 30;
+const DEFAULT_DAYS: u32 = 7;
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 /// Marks our crontab line; to the shell that runs it, this is a comment.
 const CRON_TAG: &str = "# secgen-prune";
@@ -31,7 +31,7 @@ name, without opening the editor. For the current directory write ./<file>.
 Several paths can be given at once.
 
 The first run asks whether to delete secrets automatically; --setup asks again.
-If enabled, a new file lives for 30 days and secgen adds a cleanup every 12 hours to
+If enabled, a new file lives for 7 days and secgen adds a cleanup every 12 hours to
 your crontab. --days <n> sets the lifetime either way. For an existing file it
 restarts the countdown; without it the expiry date is kept.
 Expired files are also deleted on every run (--prune only deletes).";

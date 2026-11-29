@@ -53,14 +53,14 @@ Pass a path instead of a name:
 
 ```console
 $ secgen ./report.pdf
-expires in 30 days
+expires in 7 days
 /home/user/secrets/report.pdf
 ```
 
 Several files can be moved at once, and `--days` applies to all of them:
 
 ```bash
-secgen ./report.pdf ./screenshot.png --days 7
+secgen ./report.pdf ./screenshot.png --days 14
 ```
 
 In terminals that paste a file's path on drag and drop, type `secgen `, drop one or more files and press Enter.
@@ -78,20 +78,20 @@ The first run asks whether to delete secrets automatically:
 
 ```console
 $ secgen db-prod
-Delete secrets automatically after 30 days? [y/n]:
+Delete secrets automatically after 7 days? [y/n]:
 ```
 
 Change the answer at any time with `secgen --setup`.
 
 | | `y` | `n` |
 |---|---|---|
-| Lifetime of a new file | 30 days | unlimited |
+| Lifetime of a new file | 7 days | unlimited |
 | Cleanup in your crontab every 12 hours | added | not added |
 
 `--days` sets the lifetime of a particular file with either answer:
 
 ```bash
-secgen db-prod --days 7
+secgen db-prod --days 14
 ```
 
 - Editing a file keeps its expiry date. `--days` restarts the countdown from now.
