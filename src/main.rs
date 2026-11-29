@@ -18,7 +18,7 @@ const FILE_MARKER: &str = ".file-expires";
 
 const USAGE: &str = "\
 secgen <name> [--days <n>]
-secgen <path/to/file> [--days <n>]
+secgen <path/to/file>... [--days <n>]
 secgen --setup
 secgen --prune
 
@@ -28,6 +28,7 @@ Quit without saving: :q! (or :cq to cancel even after :w).
 
 An argument containing / is a path: that file is moved to ~/secrets under its own
 name, without opening the editor. For the current directory write ./<file>.
+Several paths can be given at once.
 
 The first run asks whether to delete secrets automatically; --setup asks again.
 If enabled, a new file lives for 30 days and secgen adds a cleanup every 12 hours to
@@ -43,21 +44,33 @@ fn main() {
 }
 
 fn run(args: Vec<String>) -> Result<()> {
-    let (name, days) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args[..] {
         ["-h" | "--help"] => {
             println!("{USAGE}");
             return Ok(());
         }
         ["--setup"] => return setup(),
         ["--prune"] => return prune(&secrets_dir()?, now()?),
-        [name] => (name, None),
-        [name, "--days", days] | ["--days", days, name] => (name, Some(parse_days(days)?)),
-        _ => return Err(USAGE.into()),
-    };
-    // Names cannot contain a slash, so such an argument can only be a path.
-    if name.contains('/') {
-        return import(Path::new(name), days);
+        _ => {}
     }
+    let mut days = None;
+    if let Some(at) = args.iter().position(|&arg| arg == "--days") {
+        let value = args.get(at + 1).ok_or(USAGE)?;
+        days = Some(parse_days(value)?);
+        args.drain(at..=at + 1);
+    }
+    if args.is_empty() || args.iter().any(|arg| arg.starts_with('-')) {
+        return Err(USAGE.into());
+    }
+    // Names cannot contain a slash, so such an argument can only be a path.
+    if args.iter().all(|arg| arg.contains('/')) {
+        return import_all(&args, days);
+    }
+    // Only paths can be given several at a time.
+    let [name] = args[..] else {
+        return Err(USAGE.into());
+    };
     let name = name.strip_suffix(".txt").unwrap_or(name);
     check_name(name)?;
 
@@ -76,11 +89,36 @@ fn run(args: Vec<String>) -> Result<()> {
 
     let default_days = (autodelete && !existed).then_some(DEFAULT_DAYS);
     let days = days.or(default_days);
-    finish(&marker, &target, days, old_expiry, autodelete)
+    if finish(&marker, &target, days, old_expiry, autodelete)? {
+        ensure_schedule(autodelete);
+    }
+    Ok(())
 }
 
-/// Moves an existing file into the secrets directory.
-fn import(source: &Path, days: Option<u32>) -> Result<()> {
+/// Moves the files one by one: a failed file does not stop the others.
+fn import_all(sources: &[&str], days: Option<u32>) -> Result<()> {
+    let (dir, autodelete) = prepare()?;
+    let (mut failed, mut expiring) = (0, false);
+    for source in sources {
+        match import(&dir, Path::new(source), days, autodelete) {
+            Ok(expires) => expiring |= expires,
+            Err(e) => {
+                eprintln!("secgen: {e}");
+                failed += 1;
+            }
+        }
+    }
+    if expiring {
+        ensure_schedule(autodelete);
+    }
+    match failed {
+        0 => Ok(()),
+        _ => Err(format!("{failed} of {} files failed", sources.len()).into()),
+    }
+}
+
+/// Moves an existing file into the secrets directory. Returns whether it expires.
+fn import(dir: &Path, source: &Path, days: Option<u32>, autodelete: bool) -> Result<bool> {
     let shown = source.display();
     // A moved symlink would leave the secret itself where it was.
     let metadata = fs::symlink_metadata(source).map_err(|e| format!("{shown}: {e}"))?;
@@ -95,22 +133,21 @@ fn import(source: &Path, days: Option<u32>) -> Result<()> {
     let name = name.trim_start_matches('.');
     check_name(name)?;
 
-    let (dir, autodelete) = prepare()?;
     let resolved = fs::canonicalize(source)?;
-    if resolved.starts_with(fs::canonicalize(&dir)?) {
+    if resolved.starts_with(fs::canonicalize(dir)?) {
         return Err(format!("{shown}: already in {}", dir.display()).into());
     }
     let data = fs::read(source).map_err(|e| format!("{shown}: {e}"))?;
     if is_blank(&data) {
         return Err(format!("{shown}: empty, not moved").into());
     }
-    let target = move_file(source, &dir, name, &data)?;
+    let target = move_file(source, dir, name, &data)?;
     let file = target
         .file_name()
         .and_then(|file| file.to_str())
         .ok_or("the file name is not valid UTF-8")?;
     let marker = match file.strip_suffix(".txt") {
-        Some(name) => marker_path(&dir, name),
+        Some(name) => marker_path(dir, name),
         None => dir.join(format!(".{file}{FILE_MARKER}")),
     };
 
@@ -174,13 +211,14 @@ fn prepare() -> Result<(PathBuf, bool)> {
 }
 
 /// Sets the expiry date of a saved secret and prints its path.
+/// Returns whether the secret has an expiry date.
 fn finish(
     marker: &Path,
     target: &Path,
     days: Option<u32>,
     old_expiry: Option<u64>,
     autodelete: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let expiry = match days {
         Some(days) => Some(now()? + u64::from(days) * SECONDS_PER_DAY),
         None => old_expiry,
@@ -195,12 +233,7 @@ fn finish(
             })?;
             let left = expiry.saturating_sub(now()?).div_ceil(SECONDS_PER_DAY);
             eprintln!("expires in {left} days");
-            // The secret is already saved, so a cron problem is only a warning.
-            if autodelete {
-                if let Err(e) = schedule_prune() {
-                    warn_no_schedule(&*e);
-                }
-            } else {
+            if !autodelete {
                 eprintln!(
                     "auto-delete is off: it is deleted on the first run of secgen after that"
                 );
@@ -209,7 +242,17 @@ fn finish(
         None => eprintln!("no expiry date"),
     }
     println!("{}", target.display());
-    Ok(())
+    Ok(expiry.is_some())
+}
+
+/// Adds the crontab entry if auto-delete is on. The secrets are already saved,
+/// so a cron problem is only a warning.
+fn ensure_schedule(autodelete: bool) {
+    if autodelete {
+        if let Err(e) = schedule_prune() {
+            warn_no_schedule(&*e);
+        }
+    }
 }
 
 fn create_secrets_dir() -> Result<PathBuf> {

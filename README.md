@@ -57,12 +57,19 @@ expires in 30 days
 /home/user/secrets/report.pdf
 ```
 
-In terminals that paste a file's path on drag and drop, type `secgen `, drop the file and press Enter.
+Several files can be moved at once, and `--days` applies to all of them:
+
+```bash
+secgen ./report.pdf ./screenshot.png --days 7
+```
+
+In terminals that paste a file's path on drag and drop, type `secgen `, drop one or more files and press Enter.
 
 - Any argument containing `/` is treated as a path, so write `./key.pem` for a file in the current directory.
 - The file is **moved**: the original is removed. It keeps its name and extension, except that leading dots are dropped (`.env` becomes `env`).
 - An existing secret is never overwritten: the new file gets a number, such as `report-2.pdf`.
 - Symlinks, directories and empty files are refused.
+- If one file fails, the others are still moved and `secgen` exits with an error.
 - Expiry works as for a new secret, including `--days`. With auto-delete on, the moved file is deleted when it expires.
 
 ## Auto-delete
