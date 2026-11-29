@@ -29,6 +29,7 @@ Run `cargo install --git https://github.com/alexzomai/secgen --root ~/.local --f
 ## If you are changing the code
 
 - All code is in `src/main.rs` and there are no external dependencies. Do not add any without a real need.
+- The code must build with Rust 1.75 (`rust-version` in `Cargo.toml`). Keep `Cargo.lock` at version 3.
 - Before committing: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo build --release`.
 - Test manually with a temporary `HOME` so the real `~/secrets` is not touched. `HOME` does not isolate the crontab: put a fake `crontab` first in `PATH`.
 - User-facing messages and documentation are written in English.

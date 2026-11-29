@@ -22,7 +22,7 @@ https://github.com/alexzomai/secgen/blob/main/AGENTS.md
 
 ### Manually
 
-You need Linux or another Unix, Rust and Neovim. Cron is needed to delete expired secrets on schedule.
+You need Linux or another Unix, Rust 1.75 or newer and Neovim. Cron is needed to delete expired secrets on schedule.
 
 ```bash
 cargo install --git https://github.com/alexzomai/secgen --root ~/.local

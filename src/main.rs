@@ -101,7 +101,7 @@ fn import(source: &Path, days: Option<u32>) -> Result<()> {
         return Err(format!("{shown}: already in {}", dir.display()).into());
     }
     let data = fs::read(source).map_err(|e| format!("{shown}: {e}"))?;
-    if data.trim_ascii().is_empty() {
+    if is_blank(&data) {
         return Err(format!("{shown}: empty, not moved").into());
     }
     let target = move_file(source, &dir, name, &data)?;
@@ -490,12 +490,16 @@ fn edit(draft: &Path, target: &Path) -> Result<()> {
         return Err("nvim exited with an error, changes were not saved".into());
     }
 
-    if fs::read(draft)?.trim_ascii().is_empty() {
+    if is_blank(&fs::read(draft)?) {
         return Err("empty, no file was created or changed".into());
     }
     fs::set_permissions(draft, Permissions::from_mode(0o600))?;
     fs::rename(draft, target)?;
     Ok(())
+}
+
+fn is_blank(data: &[u8]) -> bool {
+    data.iter().all(u8::is_ascii_whitespace)
 }
 
 fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
